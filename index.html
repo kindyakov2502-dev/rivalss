@@ -1,4 +1,4 @@
-ф<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
@@ -73,6 +73,7 @@ input[type=text]{background:var(--p);border:2px solid #2a3355;border-radius:10px
 <div class="s on" id="hub">
   <h1>RIVALS-X PRO</h1>
   <div class="m" id="st"></div>
+  <div class="m" id="lvl" style="font-size:16px;color:#ffd000;font-weight:800"></div>
   <button class="big" data-go="play">▶ ОДИНОЧНАЯ</button>
   <button class="big mp" data-go="mp">🌐 МУЛЬТИПЛЕЕР</button>
   <div class="row">
@@ -86,17 +87,19 @@ input[type=text]{background:var(--p);border:2px solid #2a3355;border-radius:10px
 
 <div class="s" id="mp">
   <h2>🌐 Мультиплеер 1v1</h2>
-  <div class="m">Выложи на GitHub Pages · нужен интернет</div>
+  <div class="m">Выложи на GitHub Pages · нужен интернет у обоих</div>
   <div id="mpStatus">Подключение...</div>
   <div class="row" style="margin-top:8px"><button class="big" id="mpCreate">Создать комнату</button></div>
   <div class="m" style="margin-top:12px">Код друга</div>
-  <input type="text" id="mpCode" placeholder="PEER ID" maxlength="64">
+  <input type="text" id="mpCode" placeholder="Вставь код комнаты" maxlength="64" autocomplete="off" spellcheck="false">
   <div class="row"><button class="big" id="mpJoin">Подключиться</button></div>
   <div id="mpRoomInfo" style="display:none;margin-top:12px">
-    <div class="m">Скинь код другу:</div>
-    <div class="roomCode" id="mpRoomCode">----</div>
-    <div class="m" id="mpWait">Ждём...</div>
+    <div class="m">Код комнаты — скинь другу:</div>
+    <div class="roomCode" id="mpRoomCode" style="cursor:pointer" title="Нажми чтобы скопировать">----</div>
+    <div class="row" style="margin-top:8px"><button id="mpCopy">📋 Копировать код</button></div>
+    <div class="m" id="mpWait">Ждём игрока...</div>
   </div>
+  <small style="margin-top:10px;max-width:360px">Если «server error» — оба обновите страницу и создайте комнату заново. Игра должна быть на сайте (не file://).</small>
   <button data-go="hub" style="margin-top:14px">← Назад</button>
 </div>
 
@@ -270,9 +273,24 @@ function go(id){
 }
 document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>go(b.dataset.go)));
 
+function playerLevel(){
+  // Уровень от побед: 1 + wins, с мягким ростом
+  const w=S.wins||0;
+  return Math.min(99, 1 + Math.floor(w + Math.sqrt(w*3)));
+}
+function levelTitle(lv){
+  if(lv>=50)return 'Легенда';
+  if(lv>=30)return 'Мастер';
+  if(lv>=20)return 'Ветеран';
+  if(lv>=10)return 'Боец';
+  if(lv>=5)return 'Новичок+';
+  return 'Рекрут';
+}
 function updUI(){
   $('#coin').textContent=S.coins+' 🪙';
+  const lv=playerLevel();
   $('#st').textContent=`Побед: ${S.wins} · Матчей: ${S.games} · Скинов: ${Object.keys(S.inv).length}/${SK.length}`;
+  const lvlEl=$('#lvl');if(lvlEl)lvlEl.textContent=`Уровень ${lv} — ${levelTitle(lv)}`;
   const pm=$('#pm');if(pm){pm.innerHTML=[1,2,3].map(m=>`<button class="${cfg.mode===m?'on':''}" data-mode="${m}">${m}v${m}</button>`).join('');pm.querySelectorAll('button').forEach(b=>b.onclick=()=>{cfg.mode=+b.dataset.mode;updUI()})}
   const pd=$('#pd');if(pd){pd.innerHTML=Object.entries(DIF).map(([k,v])=>`<button class="${cfg.dif===k?'on':''}" data-dif="${k}">${v.n}</button>`).join('');pd.querySelectorAll('button').forEach(b=>b.onclick=()=>{cfg.dif=b.dataset.dif;updUI()})}
   const pmap=$('#pmap');if(pmap){pmap.innerHTML=Object.entries(MAPS).map(([k,v])=>`<button class="${cfg.map===k?'on':''}" data-map="${k}">${v.n}</button>`).join('');pmap.querySelectorAll('button').forEach(b=>b.onclick=()=>{cfg.map=b.dataset.map;updUI()})}
@@ -324,30 +342,132 @@ $('#sp').onclick=()=>{if(spinning||Date.now()-S.spin<60000)return;spinning=true;
   setTimeout(()=>{clearInterval(ticks);spinning=false;$('#wm').textContent=WHEEL[idx].fn();snd('win');sv();updUI()},4300)};
 setInterval(()=>{if($('#wheel')?.classList.contains('on'))updUI()},1000);
 
-// Multiplayer
-function initPeer(){if(peer)return;setMpStatus('Подключение...');peer=new Peer({debug:0});
-  peer.on('open',id=>{myPeerId=id;setMpStatus('Готов','#3dff9a')});
-  peer.on('error',err=>setMpStatus('Ошибка: '+err.type,'#ff2d6a'));
-  peer.on('connection',c=>{if(conn){c.close();return}conn=c;setupConnection(true)})}
+// Multiplayer (PeerJS)
+function initPeer(){
+  if(peer&&!peer.destroyed)return;
+  setMpStatus('Подключение к серверу...');
+  try{
+    // Более стабильный конфиг: свой id не задаём, берём cloud PeerJS + запасной host
+    peer=new Peer({
+      debug:1,
+      config:{
+        iceServers:[
+          {urls:'stun:stun.l.google.com:19302'},
+          {urls:'stun:global.stun.twilio.com:3478'}
+        ]
+      }
+    });
+  }catch(e){
+    setMpStatus('Не удалось создать Peer: '+e.message,'#ff2d6a');
+    return;
+  }
+  peer.on('open',id=>{
+    myPeerId=id;
+    setMpStatus('Готов к игре','#3dff9a');
+  });
+  peer.on('error',err=>{
+    console.error('Peer error',err);
+    const t=err?.type||err?.message||'unknown';
+    if(t==='peer-unavailable')setMpStatus('Код не найден. Друг должен создать комнату и скинуть актуальный код.','#ff2d6a');
+    else if(t==='network'||t==='server-error'||t==='socket-error'||t==='socket-closed')
+      setMpStatus('Ошибка сервера PeerJS. Обнови страницу и попробуй снова.','#ff2d6a');
+    else if(t==='unavailable-id')setMpStatus('ID занят, переподключаемся...','#ffd000');
+    else setMpStatus('Ошибка: '+t,'#ff2d6a');
+  });
+  peer.on('disconnected',()=>{
+    setMpStatus('Отключились от сервера, переподключение...','#ffd000');
+    try{peer.reconnect()}catch(e){}
+  });
+  peer.on('connection',c=>{
+    if(conn&&conn.open){c.close();return}
+    conn=c;
+    setupConnection(true);
+  });
+}
 function setMpStatus(t,c){const el=$('#mpStatus');if(el){el.textContent=t;el.style.color=c||'var(--a)'}}
-function setupConnection(hostSide){isHost=hostSide;setMpStatus(hostSide?'Друг в сети!':'Подключено!','#3dff9a');
-  conn.on('data',onNetData);conn.on('close',()=>{setMpStatus('Отключено','#ff2d6a');if(gameActive){finishMatch(false);cleanupMp()}});
-  if(isHost)setTimeout(()=>{if(!conn?.open)return;isMultiplayer=true;cfg.mode=1;sendNet({t:'start',map:cfg.map});startMpMatch()},500)}
-function sendNet(d){if(conn?.open)try{conn.send(d)}catch(e){}}
+function setupConnection(hostSide){
+  isHost=hostSide;
+  setMpStatus(hostSide?'Друг подключился! Запуск...':'Подключено! Запуск...','#3dff9a');
+  conn.on('data',onNetData);
+  conn.on('close',()=>{
+    setMpStatus('Соединение разорвано','#ff2d6a');
+    if(gameActive){finishMatch(false);cleanupMp()}
+  });
+  conn.on('error',e=>{
+    console.error('Conn error',e);
+    setMpStatus('Ошибка связи','#ff2d6a');
+  });
+  if(isHost){
+    setTimeout(()=>{
+      if(!conn||!conn.open)return;
+      isMultiplayer=true;
+      cfg.mode=1;
+      sendNet({t:'start',map:cfg.map||'arena'});
+      startMpMatch();
+    },500);
+  }
+}
+function sendNet(d){if(conn&&conn.open)try{conn.send(d)}catch(e){}}
 function onNetData(d){
-  if(!d?.t)return;
+  if(!d||!d.t)return;
   if(d.t==='start'&&!isHost){isMultiplayer=true;cfg.map=d.map||'arena';startMpMatch()}
-  if(d.t==='state'){const r=entities.find(e=>e.isRemote);if(r?.alive){r.pos.set(d.x,d.y,d.z);r.yaw=d.yaw;r.pitch=d.pitch;r.hp=d.hp;r.wp=d.wp;r.slide=d.slide||0;if(r.mesh){r.mesh.position.copy(r.pos);r.mesh.rotation.y=r.yaw}}}
+  if(d.t==='state'){const r=entities.find(e=>e.isRemote);if(r&&r.alive){r.pos.set(d.x,d.y,d.z);r.yaw=d.yaw;r.pitch=d.pitch;r.hp=d.hp;r.wp=d.wp;r.slide=d.slide||0;if(r.mesh){r.mesh.position.copy(r.pos);r.mesh.rotation.y=r.yaw}}}
   if(d.t==='shoot')snd(WP[d.wp]?.cat==='sr'?'sniper':WP[d.wp]?.melee?'knife':'shoot');
-  if(d.t==='hit'){const p=entities[0];if(p?.isPlayer&&p.alive){p.hp-=d.dmg;$('#fl').style.opacity=.8;clearTimeout($('#fl')._t);$('#fl')._t=setTimeout(()=>$('#fl').style.opacity=0,180);updHUD();
+  if(d.t==='hit'){const p=entities[0];if(p&&p.isPlayer&&p.alive){p.hp-=d.dmg;$('#fl').style.opacity=.8;clearTimeout($('#fl')._t);$('#fl')._t=setTimeout(()=>$('#fl').style.opacity=0,180);updHUD();
     if(p.hp<=0){p.hp=0;p.alive=false;fallBody(p,new V(d.dx||0,0,d.dz||0));addFeed('Соперник 🔫 Ты');checkRoundEnd()}}}
   if(d.t==='round'){score=d.score||[0,0];if(d.restart)startRoundMp();updHUD()}
   if(d.t==='end')finishMatch(d.won);
 }
-function cleanupMp(){isMultiplayer=false;isHost=false;if(conn){try{conn.close()}catch(e){}conn=null}$('#mpRoomInfo').style.display='none'}
-$('#mpCreate').onclick=()=>{if(!myPeerId){setMpStatus('Жди...','#ffd000');return}$('#mpRoomCode').textContent=myPeerId;$('#mpRoomInfo').style.display='block';$('#mpWait').textContent='Ждём игрока...';setMpStatus('Ждём...','#ffd000')};
-$('#mpJoin').onclick=()=>{if(!myPeerId)return;const code=($('#mpCode').value||'').trim();if(!code){setMpStatus('Введи код','#ff2d6a');return}
-  setMpStatus('Подключаемся...','#ffd000');if(conn)try{conn.close()}catch(e){};conn=peer.connect(code,{reliable:true});conn.on('open',()=>setupConnection(false));conn.on('error',()=>setMpStatus('Ошибка кода','#ff2d6a'))};
+function cleanupMp(){isMultiplayer=false;isHost=false;if(conn){try{conn.close()}catch(e){}conn=null}const info=$('#mpRoomInfo');if(info)info.style.display='none'}
+
+function copyRoomCode(){
+  const code=myPeerId||($('#mpRoomCode')?.textContent||'');
+  if(!code||code==='----'){setMpStatus('Сначала создай комнату','#ffd000');return}
+  const done=()=>{setMpStatus('Код скопирован ✓','#3dff9a');const w=$('#mpWait');if(w)w.textContent='Код в буфере — отправь другу'};
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(code).then(done).catch(()=>fallbackCopy(code,done));
+  }else fallbackCopy(code,done);
+}
+function fallbackCopy(text,done){
+  try{
+    const ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.left='-9999px';document.body.appendChild(ta);ta.select();
+    document.execCommand('copy');document.body.removeChild(ta);done();
+  }catch(e){setMpStatus('Скопируй код вручную','#ffd000')}
+}
+
+$('#mpCreate').onclick=()=>{
+  if(!peer||peer.destroyed){initPeer();setMpStatus('Подключаемся, подожди секунду...','#ffd000');return}
+  if(!myPeerId){setMpStatus('Ещё подключаемся к серверу...','#ffd000');return}
+  $('#mpRoomCode').textContent=myPeerId;
+  $('#mpRoomInfo').style.display='block';
+  $('#mpWait').textContent='Ждём игрока... Скопируй код и скинь другу';
+  setMpStatus('Комната создана','#ffd000');
+};
+$('#mpJoin').onclick=()=>{
+  if(!peer||peer.destroyed){initPeer();setMpStatus('Сначала дождись «Готов к игре»','#ffd000');return}
+  if(!myPeerId){setMpStatus('Подожди подключения к серверу','#ffd000');return}
+  let code=($('#mpCode').value||'').trim().replace(/\s+/g,'');
+  if(!code){setMpStatus('Вставь код комнаты','#ff2d6a');return}
+  if(code===myPeerId){setMpStatus('Это твой код. Нужен код друга.','#ffd000');return}
+  setMpStatus('Подключаемся к '+code.slice(0,8)+'…','#ffd000');
+  if(conn){try{conn.close()}catch(e){}conn=null}
+  try{
+    conn=peer.connect(code,{reliable:true,serialization:'json'});
+    conn.on('open',()=>setupConnection(false));
+    conn.on('error',err=>{
+      console.error(err);
+      setMpStatus('Не удалось подключиться. Проверь код и что друг ждёт в комнате.','#ff2d6a');
+    });
+    // Таймаут на случай зависания
+    setTimeout(()=>{
+      if(conn&&!conn.open&&!isMultiplayer)setMpStatus('Таймаут. Код устарел или друг оффлайн — создайте комнату заново.','#ff2d6a');
+    },12000);
+  }catch(e){
+    setMpStatus('Ошибка: '+e.message,'#ff2d6a');
+  }
+};
+const mpCopyBtn=$('#mpCopy');if(mpCopyBtn)mpCopyBtn.onclick=copyRoomCode;
+const mpRoomCodeEl=$('#mpRoomCode');if(mpRoomCodeEl)mpRoomCodeEl.onclick=copyRoomCode;
 
 // ========== TOUCH CONTROLS ==========
 const touch={joyX:0,joyY:0,lookDX:0,lookDY:0,fire:false,jump:false,aim:false,reload:false,slide:false};
